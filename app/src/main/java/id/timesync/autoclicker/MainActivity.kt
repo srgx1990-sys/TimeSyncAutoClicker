@@ -6,92 +6,177 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Calendar
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val activity = this@MainActivity
         setContent {
-            MaterialTheme {
+            val navy = Color(0xFF101827)
+            val panel = Color(0xFF1C293B)
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFF42D6C5),
+                    secondary = Color(0xFF7BA7FF),
+                    background = navy,
+                    surface = panel,
+                    onPrimary = navy,
+                    onBackground = Color(0xFFF2F5FA),
+                    onSurface = Color(0xFFF2F5FA)
+                )
+            ) {
                 val scope = rememberCoroutineScope()
                 var settings by remember { mutableStateOf(SettingsStore.load(activity)) }
-                var status by remember { mutableStateOf("Belum sinkron") }
+                var status by remember { mutableStateOf("Belum tersinkron") }
+                var message by remember { mutableStateOf("Sinkronkan waktu sebelum menjalankan jadwal.") }
                 var busy by remember { mutableStateOf(false) }
-                fun save(s: ClickSettings) { settings = s; SettingsStore.save(activity, s) }
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("TimeSync AutoClicker", style = MaterialTheme.typography.headlineSmall)
-                    Text("Proyek mandiri • dua target • waktu terkalibrasi")
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Sinkronisasi waktu", style = MaterialTheme.typography.titleMedium)
-                            Text(status)
-                            Button(enabled = !busy, onClick = {
-                                scope.launch {
-                                    busy = true
-                                    status = try {
-                                        val r = TimeSync.synchronize()
-                                        "NTP offset: ${r.ntpOffsetMs} ms • Pembanding Google NTP: ${r.googleOffsetMs} ms • Selisih: ${r.sourceDifferenceMs} ms"
-                                    } catch (e: Exception) { "Sinkronisasi gagal: ${e.message}" }
-                                    busy = false
-                                }
-                            }) { Text(if (busy) "Menyinkronkan…" else "Sinkronkan NTP + time.google.com") }
-                        }
+                var scheduleText by remember { mutableStateOf(formatTime(settings.scheduledEpochMs)) }
+                fun save(s: ClickSettings) {
+                    settings = s
+                    SettingsStore.save(activity, s)
+                }
+                fun setSchedule(value: String) {
+                    scheduleText = value
+                    val parts = value.split(":")
+                    if (parts.size != 3) return
+                    val h = parts[0].toIntOrNull() ?: return
+                    val m = parts[1].toIntOrNull() ?: return
+                    val sec = parts[2].toIntOrNull() ?: return
+                    if (h !in 0..23 || m !in 0..59 || sec !in 0..59) return
+                    val cal = Calendar.getInstance().apply {
+                        set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m)
+                        set(Calendar.SECOND, sec); set(Calendar.MILLISECOND, 0)
                     }
-                    OutlinedTextField(
-                        value = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(settings.scheduledEpochMs)),
-                        onValueChange = { value ->
-                            runCatching { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).parse(value)?.time }.getOrNull()?.let {
-                                save(settings.copy(scheduledEpochMs = it))
+                    if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(Calendar.DAY_OF_YEAR, 1)
+                    save(settings.copy(scheduledEpochMs = cal.timeInMillis))
+                    message = "Jadwal disimpan untuk pukul " + formatTime(cal.timeInMillis)
+                }
+                Surface(Modifier.fillMaxSize(), color = navy) {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text("TimeSync", style = MaterialTheme.typography.headlineLarge, color = Color(0xFF42D6C5))
+                        Text("AUTO CLICKER  •  CONTROL CENTER", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9BAAC0))
+                        Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Sinkronisasi waktu", style = MaterialTheme.typography.titleLarge)
+                                Text(status, color = Color(0xFF42D6C5))
+                                Button(
+                                    enabled = !busy,
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                val r = TimeSync.synchronize()
+                                                status = "Tersinkron • NTP ${r.ntpOffsetMs} ms • Google ${r.googleOffsetMs} ms"
+                                                message = "Waktu acuan siap. Jadwal WAR dapat dijalankan."
+                                            } catch (e: Exception) {
+                                                status = "Sinkronisasi gagal"
+                                                message = e.message ?: "Periksa koneksi internet."
+                                            }
+                                            busy = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(if (busy) "MENYINKRONKAN…" else "SINKRONKAN WAKTU NTP") }
                             }
-                        }, label = { Text("Waktu mulai (yyyy-MM-dd HH:mm:ss)") }, modifier = Modifier.fillMaxWidth()
-                    )
-                    Text("T1 • Refresh", style = MaterialTheme.typography.titleMedium)
-                    NumberField("Offset T1 (ms)", settings.t1OffsetMs.toString()) { v -> v.toLongOrNull()?.let { save(settings.copy(t1OffsetMs = it.coerceAtLeast(0L))) } }
-                    Text("T2 • Spam klik", style = MaterialTheme.typography.titleMedium)
-                    NumberField("Jeda setelah T1 sebelum T2 (ms)", settings.t2StartOffsetMs.toString()) { v -> v.toLongOrNull()?.let { save(settings.copy(t2StartOffsetMs = it.coerceAtLeast(0L))) } }
-                    NumberField("Durasi klik T2 (ms)", settings.t2EndOffsetMs.toString()) { v -> v.toLongOrNull()?.let { save(settings.copy(t2EndOffsetMs = it.coerceAtLeast(0L))) } }
-                    NumberField("Interval klik (50–1.000 ms)", settings.intervalMs.toString()) { v -> v.toLongOrNull()?.let { save(settings.copy(intervalMs = it.coerceIn(50L, 1000L))) } }
-                    Text("Koordinat target (normalisasi 0–1)", style = MaterialTheme.typography.titleMedium)
-                    NumberField("T1 X", settings.target1X.toString()) { v -> save(settings.copy(target1X = v.toFloat().coerceIn(0f,1f))) }
-                    NumberField("T1 Y", settings.target1Y.toString()) { v -> save(settings.copy(target1Y = v.toFloat().coerceIn(0f,1f))) }
-                    NumberField("T2 X", settings.target2X.toString()) { v -> save(settings.copy(target2X = v.toFloat().coerceIn(0f,1f))) }
-                    NumberField("T2 Y", settings.target2Y.toString()) { v -> save(settings.copy(target2Y = v.toFloat().coerceIn(0f,1f))) }
-                    Button(onClick = {
-                        if (!Settings.canDrawOverlays(activity)) {
-                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                        } else activity.startService(Intent(activity, FloatingHudService::class.java))
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Buka Floating HUD") }
-                    Button(onClick = {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Aktifkan Accessibility Service") }
-                    Button(onClick = {
-                        if (ClickAccessibilityService.instance == null) {
-                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        } else {
-                            WarScheduler.start(activity)
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("START") }
-                    OutlinedButton(onClick = { WarScheduler.stop() }, modifier = Modifier.fillMaxWidth()) { Text("STOP") }
-                    Text("Kompatibilitas: Android 7.0 (API 24) ke atas. Aktifkan Accessibility untuk klik otomatis dan izin overlay untuk HUD. T1 hanya satu klik; setelah jeda yang diatur, T2 mulai klik berulang. Produsen tertentu dapat membatasi proses latar belakang; jangan force-stop aplikasi selama jadwal.", style = MaterialTheme.typography.bodySmall)
+                        Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Jadwal WAR", style = MaterialTheme.typography.titleLarge)
+                                Text("Masukkan jam mulai. Tanggal tidak ditampilkan.", color = Color(0xFF9BAAC0), style = MaterialTheme.typography.bodySmall)
+                                OutlinedTextField(
+                                    value = scheduleText,
+                                    onValueChange = { setSchedule(it) },
+                                    label = { Text("Jam mulai (HH:mm:ss)") },
+                                    placeholder = { Text("19:59:59") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                NumberField("Offset T1 / refresh (ms)", settings.t1OffsetMs.toString()) { v ->
+                                    v.toLongOrNull()?.let { save(settings.copy(t1OffsetMs = it.coerceAtLeast(0L))) }
+                                }
+                                NumberField("Jeda T1 ke T2 (ms)", settings.t2StartOffsetMs.toString()) { v ->
+                                    v.toLongOrNull()?.let { save(settings.copy(t2StartOffsetMs = it.coerceAtLeast(0L))) }
+                                }
+                                NumberField("Durasi klik T2 (ms)", settings.t2EndOffsetMs.toString()) { v ->
+                                    v.toLongOrNull()?.let { save(settings.copy(t2EndOffsetMs = it.coerceAtLeast(0L))) }
+                                }
+                                NumberField("Interval klik T2 (50–1.000 ms)", settings.intervalMs.toString()) { v ->
+                                    v.toLongOrNull()?.let { save(settings.copy(intervalMs = it.coerceIn(50L, 1000L))) }
+                                }
+                            }
+                        }
+                        Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Kontrol", style = MaterialTheme.typography.titleLarge)
+                                Button(onClick = {
+                                    if (!Settings.canDrawOverlays(activity)) {
+                                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                                        message = "Izinkan tampil di atas aplikasi lain, lalu tekan BUKA HUD lagi."
+                                    } else {
+                                        activity.startService(Intent(activity, FloatingHudService::class.java))
+                                        message = "Floating HUD diminta untuk dibuka."
+                                    }
+                                }, modifier = Modifier.fillMaxWidth()) { Text("BUKA FLOATING HUD") }
+                                OutlinedButton(onClick = {
+                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                }, modifier = Modifier.fillMaxWidth()) { Text("PENGATURAN AKSESIBILITAS") }
+                                Button(onClick = {
+                                    when {
+                                        !ClockCalibration.isCalibrated() -> message = "Sinkronkan waktu NTP terlebih dahulu."
+                                        ClickAccessibilityService.instance == null -> {
+                                            message = "Aktifkan TimeSync AutoClicker pada Accessibility."
+                                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                        }
+                                        else -> {
+                                            WarScheduler.start(activity)
+                                            message = "Perintah START dikirim ke penjadwal."
+                                        }
+                                    }
+                                }, modifier = Modifier.fillMaxWidth()) { Text("START WAR") }
+                                OutlinedButton(onClick = {
+                                    WarScheduler.stop()
+                                    message = "Proses WAR dihentikan."
+                                }, modifier = Modifier.fillMaxWidth()) { Text("STOP WAR") }
+                                Text(message, color = Color(0xFFB9C7D9), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Text("T1 melakukan satu sentuhan. T2 melakukan sentuhan berulang sesuai interval. Posisi target diatur dengan menggeser penanda pada HUD.", color = Color(0xFF9BAAC0), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
+    }
+
+    private fun formatTime(epoch: Long): String {
+        val c = Calendar.getInstance().apply { timeInMillis = epoch }
+        return String.format(Locale.US, "%02d:%02d:%02d", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), c.get(Calendar.SECOND))
     }
 }
 
 @Composable
 private fun NumberField(label: String, initial: String, onCommit: (String) -> Unit) {
     var value by remember(label) { mutableStateOf(initial) }
-    OutlinedTextField(value = value, onValueChange = { value = it; onCommit(it) },
-        label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(
+        value = value,
+        onValueChange = { value = it; onCommit(it) },
+        label = { Text(label) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
 }
