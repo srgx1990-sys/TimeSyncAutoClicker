@@ -7,34 +7,39 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
-import java.util.Locale
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Locale
 
 class FloatingHudService : Service() {
     private lateinit var wm: WindowManager
     private val views = mutableListOf<android.view.View>()
     private val clockHandler = Handler(Looper.getMainLooper())
     private var clockView: TextView? = null
+    private var statusView: TextView? = null
     private val clockTick = object : Runnable {
         override fun run() {
             clockView?.text = formatClock(ClockCalibration.nowEpochMs())
+            statusView?.text = if (WarScheduler.isRunning()) "STATUS: WAR BERJALAN" else "STATUS: SIAP"
             clockHandler.postDelayed(this, 100L)
         }
     }
+
     private fun formatClock(epochMs: Long): String {
         val c = java.util.Calendar.getInstance().apply { timeInMillis = epochMs }
-        return String.format(Locale.US, "%02d:%02d:%02d.%d", c.get(java.util.Calendar.HOUR_OF_DAY),
-            c.get(java.util.Calendar.MINUTE), c.get(java.util.Calendar.SECOND), c.get(java.util.Calendar.MILLISECOND) / 100)
+        return String.format(Locale.US, "%02d:%02d:%02d.%d",
+            c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE),
+            c.get(java.util.Calendar.SECOND), c.get(java.util.Calendar.MILLISECOND) / 100)
     }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (views.isNotEmpty()) return START_STICKY
+        if (views.isNotEmpty()) return START_NOT_STICKY
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                    else WindowManager.LayoutParams.TYPE_PHONE
@@ -42,38 +47,86 @@ class FloatingHudService : Service() {
         lateinit var mini: TextView
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 14, 18, 14)
-            setBackgroundColor(0xEE20242B.toInt())
+            setPadding(16, 14, 16, 14)
+            setBackgroundColor(0xF01A2638.toInt())
         }
-        clockView = TextView(this).apply { text = formatClock(ClockCalibration.nowEpochMs()); setTextColor(0xFF66D9FF.toInt()); textSize = 20f }
+        val header = TextView(this).apply {
+            text = "TIMESYNC  •  HUD"
+            setTextColor(0xFF42D6C5.toInt())
+            textSize = 13f
+            setPadding(4, 4, 4, 8)
+        }
+        panel.addView(header)
+        clockView = TextView(this).apply {
+            text = formatClock(ClockCalibration.nowEpochMs())
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 22f
+        }
         panel.addView(clockView)
+        statusView = TextView(this).apply {
+            text = "STATUS: SIAP"
+            setTextColor(0xFF42D6C5.toInt())
+            textSize = 11f
+        }
+        panel.addView(statusView)
+        val cfg = SettingsStore.load(this)
         panel.addView(TextView(this).apply {
-            val cfg = SettingsStore.load(this@FloatingHudService)
-            text = "Jeda ${cfg.t2StartOffsetMs} ms  •  T2 ${cfg.intervalMs} ms"
-            setTextColor(-1); textSize = 12f
+            text = "Jeda T2: ${cfg.t2StartOffsetMs} ms  •  Interval: ${cfg.intervalMs} ms"
+            setTextColor(0xFFCFD8E6.toInt())
+            textSize = 11f
         })
-        panel.addView(Button(this).apply { text = "START"; setOnClickListener { WarScheduler.start(this@FloatingHudService) } })
-        panel.addView(Button(this).apply { text = "STOP"; setOnClickListener { WarScheduler.stop() } })
-        panel.addView(Button(this).apply { text = "MINIMALKAN"; setOnClickListener {
-            panel.visibility = android.view.View.GONE
-            mini.visibility = android.view.View.VISIBLE
-        } })
+        panel.addView(Button(this).apply {
+            text = "START"
+            setOnClickListener {
+                if (!ClockCalibration.isCalibrated()) {
+                    statusView?.text = "SINKRONKAN NTP DI APLIKASI"
+                } else if (ClickAccessibilityService.instance == null) {
+                    statusView?.text = "AKTIFKAN ACCESSIBILITY"
+                } else {
+                    WarScheduler.start(this@FloatingHudService)
+                    statusView?.text = "PERINTAH START DIKIRIM"
+                }
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "STOP"
+            setOnClickListener {
+                WarScheduler.stop()
+                statusView?.text = "STATUS: DIHENTIKAN"
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "MINIMALKAN"
+            setOnClickListener {
+                panel.visibility = android.view.View.GONE
+                mini.visibility = android.view.View.VISIBLE
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "TUTUP HUD"
+            setOnClickListener {
+                WarScheduler.stop()
+                stopSelf()
+            }
+        })
+
         val panelParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.END; x = 24; y = 160 }
         wm.addView(panel, panelParams)
         views.add(panel)
-        clockHandler.removeCallbacks(clockTick)
-        clockHandler.post(clockTick)
 
         mini = TextView(this).apply {
             text = "TS • HUD"
             textSize = 12f
-            setTextColor(-1)
+            setTextColor(0xFFFFFFFF.toInt())
             setPadding(16, 12, 16, 12)
-            setBackgroundColor(0xEE1565C0.toInt())
-            setOnClickListener { visibility = android.view.View.GONE; panel.visibility = android.view.View.VISIBLE }
+            setBackgroundColor(0xFF1565C0.toInt())
+            setOnClickListener {
+                visibility = android.view.View.GONE
+                panel.visibility = android.view.View.VISIBLE
+            }
         }
         val miniParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -85,7 +138,9 @@ class FloatingHudService : Service() {
 
         addDraggableMarker("T1", true, type)
         addDraggableMarker("T2", false, type)
-        return START_STICKY
+        clockHandler.removeCallbacks(clockTick)
+        clockHandler.post(clockTick)
+        return START_NOT_STICKY
     }
 
     private fun addDraggableMarker(label: String, first: Boolean, type: Int) {
@@ -93,7 +148,7 @@ class FloatingHudService : Service() {
         val marker = TextView(this).apply {
             text = label
             textSize = 14f
-            setTextColor(-1)
+            setTextColor(0xFFFFFFFF.toInt())
             setPadding(14, 10, 14, 10)
             setBackgroundColor(if (first) 0xEE008577.toInt() else 0xEED84315.toInt())
         }
@@ -139,8 +194,10 @@ class FloatingHudService : Service() {
     }
 
     override fun onDestroy() {
+        WarScheduler.stop()
         clockHandler.removeCallbacks(clockTick)
         clockView = null
+        statusView = null
         views.forEach { runCatching { wm.removeView(it) } }
         views.clear()
         super.onDestroy()
