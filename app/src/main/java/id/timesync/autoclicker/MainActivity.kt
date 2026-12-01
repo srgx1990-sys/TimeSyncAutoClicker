@@ -1,12 +1,13 @@
 package id.timesync.autoclicker
 
+import android.Manifest
 import android.content.Intent
-import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,29 +22,27 @@ import java.util.Calendar
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val activity = this@MainActivity
+        val activity = this
         setContent {
             val navy = Color(0xFF101827)
             val panel = Color(0xFF1C293B)
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF42D6C5),
-                    secondary = Color(0xFF7BA7FF),
-                    background = navy,
-                    surface = panel,
-                    onPrimary = navy,
-                    onBackground = Color(0xFFF2F5FA),
-                    onSurface = Color(0xFFF2F5FA)
-                )
-            ) {
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Color(0xFF42D6C5), secondary = Color(0xFF7BA7FF),
+                background = navy, surface = panel, onPrimary = navy,
+                onBackground = Color(0xFFF2F5FA), onSurface = Color(0xFFF2F5FA)
+            )) {
                 val scope = rememberCoroutineScope()
                 var settings by remember { mutableStateOf(SettingsStore.load(activity)) }
-                var status by remember { mutableStateOf("Belum tersinkron") }
-                var message by remember { mutableStateOf("Sinkronkan waktu sebelum menjalankan jadwal.") }
+                var status by remember { mutableStateOf(if (ClockCalibration.isCalibrated()) "Waktu NTP siap" else "Belum tersinkron") }
+                var message by remember { mutableStateOf("Atur jam WAR, sinkronkan NTP, lalu tekan START.") }
                 var busy by remember { mutableStateOf(false) }
                 var scheduleText by remember { mutableStateOf(formatTime(settings.scheduledEpochMs)) }
+                var running by remember { mutableStateOf(WarScheduler.isRunning()) }
+
                 fun save(s: ClickSettings) {
                     settings = s
                     SettingsStore.save(activity, s)
@@ -62,101 +61,89 @@ class MainActivity : ComponentActivity() {
                     }
                     if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(Calendar.DAY_OF_YEAR, 1)
                     save(settings.copy(scheduledEpochMs = cal.timeInMillis))
-                    message = "Jadwal disimpan untuk pukul " + formatTime(cal.timeInMillis)
+                    message = "Jadwal tersimpan: ${formatTime(cal.timeInMillis)}"
                 }
+
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        running = WarScheduler.isRunning()
+                        kotlinx.coroutines.delay(250)
+                    }
+                }
+
                 Surface(Modifier.fillMaxSize(), color = navy) {
-                    Column(
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("TimeSync", style = MaterialTheme.typography.headlineLarge, color = Color(0xFF42D6C5))
-                        Text("AUTO CLICKER  •  CONTROL CENTER", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9BAAC0))
+                        Text("WAR CONTROL CENTER", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9BAAC0))
                         Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
                             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Sinkronisasi waktu", style = MaterialTheme.typography.titleLarge)
-                                Text(status, color = Color(0xFF42D6C5))
-                                Button(
-                                    enabled = !busy,
-                                    onClick = {
-                                        scope.launch {
-                                            busy = true
-                                            try {
-                                                val r = TimeSync.synchronize()
-                                                status = "Tersinkron • NTP ${r.ntpOffsetMs} ms • Google ${r.googleOffsetMs} ms"
-                                                message = "Waktu acuan siap. Jadwal WAR dapat dijalankan."
-                                            } catch (e: Exception) {
-                                                status = "Sinkronisasi gagal"
-                                                message = e.message ?: "Periksa koneksi internet."
-                                            }
-                                            busy = false
+                                Text("STATUS WAR", style = MaterialTheme.typography.titleLarge)
+                                Text(if (running) "BERJALAN / MENUNGGU JADWAL" else "TIDAK AKTIF",
+                                    color = if (running) Color(0xFF42D6C5) else Color(0xFFFFC36B))
+                                Text(status, color = Color(0xFFB9C7D9))
+                                Button(enabled = !busy, onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            val r = TimeSync.synchronize()
+                                            status = "NTP tersinkron • offset pool ${r.ntpOffsetMs} ms • Google ${r.googleOffsetMs} ms"
+                                            message = "Jam acuan NTP siap digunakan."
+                                        } catch (e: Exception) {
+                                            status = "Sinkronisasi gagal"
+                                            message = e.message ?: "Periksa koneksi internet."
                                         }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text(if (busy) "MENYINKRONKAN…" else "SINKRONKAN WAKTU NTP") }
-                            }
-                        }
-                        Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Jadwal WAR", style = MaterialTheme.typography.titleLarge)
-                                Text("Masukkan jam mulai. Tanggal tidak ditampilkan.", color = Color(0xFF9BAAC0), style = MaterialTheme.typography.bodySmall)
-                                OutlinedTextField(
-                                    value = scheduleText,
-                                    onValueChange = { setSchedule(it) },
-                                    label = { Text("Jam mulai (HH:mm:ss)") },
-                                    placeholder = { Text("19:59:59") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                NumberField("Offset T1 / refresh (ms)", settings.t1OffsetMs.toString()) { v ->
-                                    v.toLongOrNull()?.let { save(settings.copy(t1OffsetMs = it.coerceAtLeast(0L))) }
-                                }
-                                NumberField("Jeda T1 ke T2 (ms)", settings.t2StartOffsetMs.toString()) { v ->
-                                    v.toLongOrNull()?.let { save(settings.copy(t2StartOffsetMs = it.coerceAtLeast(0L))) }
-                                }
-                                NumberField("Durasi klik T2 (ms)", settings.t2EndOffsetMs.toString()) { v ->
-                                    v.toLongOrNull()?.let { save(settings.copy(t2EndOffsetMs = it.coerceAtLeast(0L))) }
-                                }
-                                NumberField("Interval klik T2 (50–1.000 ms)", settings.intervalMs.toString()) { v ->
-                                    v.toLongOrNull()?.let { save(settings.copy(intervalMs = it.coerceIn(50L, 1000L))) }
-                                }
-                            }
-                        }
-                        Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Kontrol", style = MaterialTheme.typography.titleLarge)
-                                Button(onClick = {
-                                    if (!Settings.canDrawOverlays(activity)) {
-                                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                                        message = "Izinkan tampil di atas aplikasi lain, lalu tekan BUKA HUD lagi."
-                                    } else {
-                                        activity.startService(Intent(activity, FloatingHudService::class.java))
-                                        message = "Floating HUD diminta untuk dibuka."
+                                        busy = false
                                     }
-                                }, modifier = Modifier.fillMaxWidth()) { Text("BUKA FLOATING HUD") }
-                                OutlinedButton(onClick = {
-                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                }, modifier = Modifier.fillMaxWidth()) { Text("PENGATURAN AKSESIBILITAS") }
-                                Button(onClick = {
-                                    when {
-                                        !ClockCalibration.isCalibrated() -> message = "Sinkronkan waktu NTP terlebih dahulu."
-                                        ClickAccessibilityService.instance == null -> {
-                                            message = "Aktifkan TimeSync AutoClicker pada Accessibility."
-                                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                        }
-                                        else -> {
-                                            WarScheduler.start(activity)
-                                            message = "Perintah START dikirim ke penjadwal."
-                                        }
+                                }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "MENYINKRONKAN…" else "SINKRONKAN WAKTU NTP") }
+                            }
+                        }
+                        Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("PENGATURAN JADWAL", style = MaterialTheme.typography.titleLarge)
+                                OutlinedTextField(value = scheduleText, onValueChange = ::setSchedule,
+                                    label = { Text("Jam mulai (HH:mm:ss)") }, placeholder = { Text("19:59:59") },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                                Text("Jadwal tersimpan: ${formatTime(settings.scheduledEpochMs)}", color = Color(0xFF42D6C5))
+                                NumberField("Offset T1 (ms)", settings.t1OffsetMs.toString()) { v -> v.toLongOrNull()?.let { save(settings.copy(t1OffsetMs = it.coerceAtLeast(0L))) } }
+                                NumberField("Jeda T1 ke T2 (ms)", settings.t2StartOffsetMs.toString()) { v -> v.toLongOrNull()?.let { save(settings.copy(t2StartOffsetMs = it.coerceAtLeast(0L))) } }
+                                NumberField("Durasi klik T2 (ms)", settings.t2EndOffsetMs.toString()) { v -> v.toLongOrNull()?.let { save(settings.copy(t2EndOffsetMs = it.coerceAtLeast(1L))) } }
+                                NumberField("Interval T2 (50–1.000 ms)", settings.intervalMs.toString()) { v -> v.toLongOrNull()?.let { save(settings.copy(intervalMs = it.coerceIn(50L, 1000L))) } }
+                            }
+                        }
+                        Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("POSISI TARGET", style = MaterialTheme.typography.titleLarge)
+                                Text("Masukkan posisi layar dalam persen (0–100). Atur saat aplikasi target tidak menutupi layar.", color = Color(0xFF9BAAC0), style = MaterialTheme.typography.bodySmall)
+                                NumberField("T1 X (%)", (settings.target1X * 100).toInt().toString()) { v -> v.toFloatOrNull()?.let { save(settings.copy(target1X = (it / 100f).coerceIn(0f, 1f))) } }
+                                NumberField("T1 Y (%)", (settings.target1Y * 100).toInt().toString()) { v -> v.toFloatOrNull()?.let { save(settings.copy(target1Y = (it / 100f).coerceIn(0f, 1f))) } }
+                                NumberField("T2 X (%)", (settings.target2X * 100).toInt().toString()) { v -> v.toFloatOrNull()?.let { save(settings.copy(target2X = (it / 100f).coerceIn(0f, 1f))) } }
+                                NumberField("T2 Y (%)", (settings.target2Y * 100).toInt().toString()) { v -> v.toFloatOrNull()?.let { save(settings.copy(target2Y = (it / 100f).coerceIn(0f, 1f))) } }
+                            }
+                        }
+                        Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(22.dp)) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("KONTROL", style = MaterialTheme.typography.titleLarge)
+                                Button(enabled = !running, onClick = {
+                                    if (!ClockCalibration.isCalibrated()) {
+                                        message = "Sinkronkan waktu NTP terlebih dahulu."
+                                    } else if (ClickAccessibilityService.instance == null) {
+                                        message = "Aktifkan layanan Accessibility TimeSync terlebih dahulu."
+                                        activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                    } else {
+                                        if (Build.VERSION.SDK_INT >= 33) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        val intent = Intent(activity, WarControlService::class.java).setAction(WarControlService.ACTION_START)
+                                        if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(intent) else activity.startService(intent)
+                                        message = "Jadwal diaktifkan. Kontrol STOP tersedia di notifikasi."
                                     }
                                 }, modifier = Modifier.fillMaxWidth()) { Text("START WAR") }
-                                OutlinedButton(onClick = {
-                                    WarScheduler.stop()
-                                    message = "Proses WAR dihentikan."
+                                OutlinedButton(enabled = running, onClick = {
+                                    activity.startService(Intent(activity, WarControlService::class.java).setAction(WarControlService.ACTION_STOP))
+                                    message = "Perintah STOP dikirim."
                                 }, modifier = Modifier.fillMaxWidth()) { Text("STOP WAR") }
                                 Text(message, color = Color(0xFFB9C7D9), style = MaterialTheme.typography.bodySmall)
+                                Text("Saat aplikasi target dibuka, tarik panel notifikasi untuk menghentikan WAR. Tidak ada HUD atau jendela mengambang.", color = Color(0xFF9BAAC0), style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                        Text("T1 melakukan satu sentuhan. T2 melakukan sentuhan berulang sesuai interval. Posisi target diatur dengan menggeser penanda pada HUD.", color = Color(0xFF9BAAC0), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -172,11 +159,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun NumberField(label: String, initial: String, onCommit: (String) -> Unit) {
     var value by remember(label) { mutableStateOf(initial) }
-    OutlinedTextField(
-        value = value,
-        onValueChange = { value = it; onCommit(it) },
-        label = { Text(label) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
+    OutlinedTextField(value = value, onValueChange = { value = it; onCommit(it) },
+        label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth())
 }
