@@ -20,13 +20,14 @@ import java.util.*
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val activity = this@MainActivity
         setContent {
             MaterialTheme {
                 val scope = rememberCoroutineScope()
-                var settings by remember { mutableStateOf(SettingsStore.load(this)) }
+                var settings by remember { mutableStateOf(SettingsStore.load(activity)) }
                 var status by remember { mutableStateOf("Belum sinkron") }
                 var busy by remember { mutableStateOf(false) }
-                fun save(s: ClickSettings) { settings = s; SettingsStore.save(this, s) }
+                fun save(s: ClickSettings) { settings = s; SettingsStore.save(activity, s) }
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("TimeSync AutoClicker", style = MaterialTheme.typography.headlineSmall)
                     Text("Proyek mandiri • dua target • waktu terkalibrasi")
@@ -66,9 +67,9 @@ class MainActivity : ComponentActivity() {
                     NumberField("T2 X", settings.target2X.toString()) { v -> save(settings.copy(target2X = v.toFloat().coerceIn(0f,1f))) }
                     NumberField("T2 Y", settings.target2Y.toString()) { v -> save(settings.copy(target2Y = v.toFloat().coerceIn(0f,1f))) }
                     Button(onClick = {
-                        if (!Settings.canDrawOverlays(this)) {
+                        if (!Settings.canDrawOverlays(activity)) {
                             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                        } else startService(Intent(this, FloatingHudService::class.java))
+                        } else activity.startService(Intent(activity, FloatingHudService::class.java))
                     }, modifier = Modifier.fillMaxWidth()) { Text("Buka Floating HUD") }
                     Button(onClick = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -77,7 +78,7 @@ class MainActivity : ComponentActivity() {
                         if (ClickAccessibilityService.instance == null) {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         } else {
-                            WarScheduler.start(this)
+                            WarScheduler.start(activity)
                         }
                     }, modifier = Modifier.fillMaxWidth()) { Text("START") }
                     OutlinedButton(onClick = { WarScheduler.stop() }, modifier = Modifier.fillMaxWidth()) { Text("STOP") }
